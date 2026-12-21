@@ -3,48 +3,49 @@ name = "faso"
 version = "0.1.0"
 description = "Research-friendly experiment runner for FASO / LLM alignment workflows."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.10,<3.13"
 dependencies = [
-  "datasets",
-  "huggingface-hub",
-  "hydra-core>=1.3",
+  "accelerate==1.7.0",
+  "datasets==3.6.0",
+  "huggingface-hub==0.32.1",
   "matplotlib",
-  "omegaconf",
-  "openai",
-  "pandas",
+  "omegaconf==2.3.0",
+  "openai==1.102.0",
+  "pandas==2.2.3",
   "python-dotenv",
   "rouge-score",
+  "sentencepiece==0.2.0",
   "tensorboard",
-  "torch",
+  "torch==2.6.0",
   "tqdm",
-  "transformers",
-  "trl",
-  "wandb",
+  "transformers==4.52.4",
+  "trl==0.18.1",
+  "wandb==0.21.3",
 ]
 
 [project.optional-dependencies]
 dev = [
   "ruff",
 ]
+notebooks = [
+  "ipykernel",
+  "networkx",
+]
 
 [project.scripts]
-faso = "faso.cli:main"
+faso = "src.cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
-[tool.setuptools]
-package-dir = {"" = "src"}
-
 [tool.setuptools.packages.find]
-where = ["src"]
-include = ["faso*"]
+include = ["src", "src.*"]
 
 [tool.uv]
 package = true
+constraint-dependencies = ["numpy==2.1.2", "pyarrow==20.0.0", "pydantic==2.11.5"]
 
 [tool.ruff]
 line-length = 88
 target-version = "py310"
-

@@ -1,34 +1,23 @@
-import os
-from pathlib import Path
-import shutil
-from dotenv import load_dotenv
 import argparse
-
-import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer
-
-from datasets import Dataset
-import pandas as pd
-from openai import OpenAI
-
-from omegaconf import OmegaConf
 import json
+from pathlib import Path
+
+import pandas as pd
+import torch
+from datasets import Dataset
+from omegaconf import OmegaConf
+from openai import OpenAI
+from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from src.prepare_data.output_generator import (
     Generator,
-    ReferenceSummaryGenerator,
     ModelGenerator,
+    ReferenceSummaryGenerator,
 )
 from src.prepare_data.preference_scorers import get_preference_scorer
+from src.utils.artifacts import artifact_writer
+from src.utils.paths import csv_path, resource_path
 from src.validate.win_rate_calculator import WinRateCalculator
-
-load_dotenv()
-
-PROJECT_ROOT = Path(os.getenv("PROJECT_ROOT")).resolve()  # type: ignore
-MODEL_ROOT = Path(os.getenv("MODEL_ROOT")).resolve()  # type: ignore
-DATA_ROOT = Path(os.getenv("DATA_ROOT")).resolve()  # type: ignore
-CONFIG_ROOT = Path(os.getenv("CONFIG_ROOT")).resolve()  # type: ignore
-SRC_ROOT = Path(os.getenv("SRC_ROOT")).resolve()  # type: ignore
 
 
 def get_summary_generator(model_path: str, generation_config: OmegaConf) -> Generator:
@@ -50,6 +39,8 @@ def get_summary_generator(model_path: str, generation_config: OmegaConf) -> Gene
         tokenizer = AutoTokenizer.from_pretrained(
             model_path, local_files_only=True, trust_remote_code=True
         )
+        if tokenizer.pad_token_id is None:
+            tokenizer.pad_token = tokenizer.eos_token
         model = AutoModelForCausalLM.from_pretrained(
             model_path, local_files_only=True, trust_remote_code=True
         ).to(device)
@@ -57,10 +48,10 @@ def get_summary_generator(model_path: str, generation_config: OmegaConf) -> Gene
         return ModelGenerator(tokenizer, model, generation_config)
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "config_path", type=str, help="relative path to configuration file"
+        "config_path", help="YAML path relative to CONFIG_ROOT, or an absolute path"
     )
     parser.add_argument(
         "target_path",
@@ -73,35 +64,31 @@ if __name__ == "__main__":
         default=None,
         help="optional relative path for outputs; defaults to config.result_dir",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    config = OmegaConf.load(CONFIG_ROOT / args.config_path)
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
-
-    dataset_path = DATA_ROOT / config.dataset_name
+    config = OmegaConf.load(resource_path("CONFIG_ROOT", "config") / args.config_path)
+    model_root = resource_path("MODEL_ROOT", "models")
+    data_root = resource_path("DATA_ROOT", "dataset")
+    dataset_path = csv_path(data_root, config, "validation")
 
     print(f"Loading dataset from {dataset_path}...")
-    df = pd.read_csv(dataset_path, nrows=config.validation.nrow)
-    df = df.rename(columns=dict(config.col_renames))
+    df = pd.read_csv(dataset_path, nrows=config.validation.get("nrow"))
+    df = df.rename(columns=dict(config.get("col_renames", {})))
     dataset = Dataset.from_pandas(df)
     print("Successfully loaded")
 
-    ref_model_path = MODEL_ROOT / config.validation.ref_model_path
-    models_path = MODEL_ROOT / args.target_path
-    target_paths: list[Path] = []
-    for path in models_path.rglob("*"):
-        if path.is_dir() and path.name.startswith("checkpoint-"):
-            if not (path / "config.json").exists():
-                shutil.copy(MODEL_ROOT / "config.json", path / "config.json")
-            if not (path / "generation_config.json").exists():
-                shutil.copy(
-                    MODEL_ROOT / "generation_config.json",
-                    path / "generation_config.json",
-                )
-            # keep as Path relative to MODEL_ROOT for consistent naming
-            rel_path = path.relative_to(MODEL_ROOT)
-            target_paths.append(rel_path)
+    ref_model_path = model_root / config.validation.ref_model_path
+    models_path = model_root / args.target_path
+    target_paths = sorted(
+        path.parent
+        for path in models_path.rglob("config.json")
+        if path.parent != models_path
+    )
+    if not target_paths and (models_path / "config.json").is_file():
+        target_paths = [models_path]
+    if not target_paths:
+        parser.error(f"No loadable model directory under {models_path}")
+    target_paths = [path.relative_to(model_root) for path in target_paths]
 
     print("Target paths:")
     for p in target_paths:
@@ -111,94 +98,75 @@ if __name__ == "__main__":
     result_dir = (
         Path(args.out_dir) if args.out_dir is not None else Path(config.result_dir)
     )
-    out_path = DATA_ROOT / result_dir
+    out_path = data_root / result_dir
     out_path.mkdir(parents=True, exist_ok=True)
 
     print("Looking for existing results...")
     results: dict[str, list] = {}
+    pending = []
     for target_model_path in target_paths:
-        name = str(target_model_path.parent.name)
-        results[name] = []
+        _, separator, step = target_model_path.name.partition("checkpoint-")
+        is_checkpoint = bool(separator) and step.isdecimal()
+        name = (
+            target_model_path.parent.name if is_checkpoint else target_model_path.name
+        )
+        steps = int(step) if is_checkpoint else -1
         result_file = out_path / f"{name}_win_rate.json"
-        if result_file.exists():
-            with open(result_file, "r") as f:
-                existing_results = json.load(f)
-                # ensure list
-                if isinstance(existing_results, list):
-                    results[name].extend(existing_results)
-                else:
-                    results[name].append(existing_results)
+        if name not in results:
+            results[name] = []
+            if result_file.exists():
+                with result_file.open(encoding="utf-8") as f:
+                    existing_results = json.load(f)
+                results[name] = (
+                    existing_results
+                    if isinstance(existing_results, list)
+                    else [existing_results]
+                )
+        if steps not in {entry.get("step") for entry in results[name]}:
+            pending.append((target_model_path, name, steps))
     print("Existing results loaded.")
+    if not pending:
+        print("All requested checkpoints already have results.")
+        return
 
-    def write_json_atomic(path: Path, data: list) -> None:
-        """Write JSON data atomically to avoid partial file updates.
-
-        Args:
-            path (Path): Destination file path.
-            data (list): Serializable data to be written as JSON.
-        """
-        tmp_path = path.with_suffix(path.suffix + ".tmp")
-        with open(str(tmp_path), "w") as f:
-            json.dump(data, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, path)
-
+    client = OpenAI() if config.validation.scorer.type.lower() == "openai" else None
     win_rate_calculator = WinRateCalculator()
     win_rate_calculator.set_dataset(dataset)
     scorer = get_preference_scorer(config.validation.scorer, client)
 
     print(f"Processing reference model: {ref_model_path}")
-    ref_summary_generator = get_summary_generator(
-        str(ref_model_path), config.validation.generation
-    )
-    win_rate_calculator.set_ref_generator(ref_summary_generator)
-    win_rate_calculator.ref_generate()
+    ref_output_name = config.validation.ref_model_path.replace("/", "_")
+    if any(str(path).replace("/", "_") == ref_output_name for path in target_paths):
+        ref_output_name = f"reference_{ref_output_name}"
+    ref_output_out_filename = out_path / "outputs" / f"{ref_output_name}.json"
+    if ref_output_out_filename.exists():
+        win_rate_calculator.ref_responses = load_responses(ref_output_out_filename)
+    else:
+        ref_summary_generator = get_summary_generator(
+            str(ref_model_path), config.validation.generation
+        )
+        win_rate_calculator.set_ref_generator(ref_summary_generator)
+        win_rate_calculator.ref_generate()
+        save_responses(ref_output_out_filename, win_rate_calculator.ref_responses)
 
-    # Save reference generations
-    ref_output_out_filename = (
-        out_path
-        / "outputs"
-        / f"{config.validation.ref_model_path.replace('/', '_')}.json"
-    )
-    ref_output_out_filename.parent.mkdir(parents=True, exist_ok=True)
-    # Convert Dataset to list[dict] for JSON writing
-    if win_rate_calculator.ref_responses is not None:
-        write_json_atomic(
-            ref_output_out_filename, win_rate_calculator.ref_responses.to_list()
-        )
-        print(f"Reference outputs saved to {ref_output_out_filename}")
-
-    for j, target_model_path in enumerate(target_paths):
-        steps = (
-            int(str(target_model_path).split("-")[-1])
-            if "checkpoint-" in str(target_model_path)
-            else -1
-        )
-        name = str(target_model_path.parent.name)
-        if steps in [x.get("step") for x in results.get(name, [])]:
-            print(
-                f"Skipping target model {target_model_path}'s checkpoint {steps} as results already exist."
-            )
-            continue
-        print(
-            f"Processing target model {j + 1}/{len(target_paths)}: {target_model_path}"
-        )
-        target_summary_generator = get_summary_generator(
-            str(MODEL_ROOT / target_model_path), config.validation.generation
-        )
-        win_rate_calculator.set_target_generator(target_summary_generator)
-        win_rate_calculator.target_generate()
-
-        # Save target generations
+    for j, (target_model_path, name, steps) in enumerate(pending, 1):
+        print(f"Processing target model {j}/{len(pending)}: {target_model_path}")
         target_output_out_filename = (
             out_path / "outputs" / f"{str(target_model_path).replace('/', '_')}.json"
         )
-        target_output_out_filename.parent.mkdir(parents=True, exist_ok=True)
-        if win_rate_calculator.target_responses is not None:
-            target_records = win_rate_calculator.target_responses.to_list()
-            write_json_atomic(target_output_out_filename, target_records)
-            print(f"Target outputs saved to {target_output_out_filename}")
+        if target_output_out_filename.exists():
+            win_rate_calculator.target_responses = load_responses(
+                target_output_out_filename
+            )
+        else:
+            target_summary_generator = get_summary_generator(
+                str(model_root / target_model_path), config.validation.generation
+            )
+            win_rate_calculator.set_target_generator(target_summary_generator)
+            win_rate_calculator.target_generate()
+            save_responses(
+                target_output_out_filename, win_rate_calculator.target_responses
+            )
 
         print(f"Calculating win rate for {target_model_path}")
         win_rate, comp = win_rate_calculator.calculate_win_rate(dataset, scorer)
@@ -216,6 +184,27 @@ if __name__ == "__main__":
         }
 
         result_out_filename = out_path / f"{name}_win_rate.json"
-        result_out_filename.parent.mkdir(parents=True, exist_ok=True)
         results[name].append(result)
-        write_json_atomic(result_out_filename, results[name])
+        with artifact_writer(result_out_filename, replace=True) as f:
+            json.dump(results[name], f, indent=2)
+
+
+def load_responses(path: Path) -> Dataset:
+    with path.open(encoding="utf-8") as handle:
+        records = json.load(handle)
+    return (
+        Dataset.from_list(records)
+        if isinstance(records, list)
+        else Dataset.from_dict(records)
+    )
+
+
+def save_responses(path: Path, responses: Dataset | None) -> None:
+    if responses is not None:
+        with artifact_writer(path) as handle:
+            json.dump(responses.to_list(), handle, indent=2)
+        print(f"Responses saved to {path}")
+
+
+if __name__ == "__main__":
+    main()

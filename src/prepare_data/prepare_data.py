@@ -1,47 +1,35 @@
-import os
-from pathlib import Path
-from dotenv import load_dotenv
 import argparse
-
-import torch
-
-from openai import OpenAI
-
-from datasets import Dataset
 import json
 
+from datasets import Dataset
 from omegaconf import OmegaConf
 
-from src.prepare_data.preference_scorers import CachedPreferenceScorer
 from src.prepare_data.preference_builders import get_preference_builder
+from src.prepare_data.preference_scorers import CachedPreferenceScorer
+from src.utils.artifacts import artifact_writer
+from src.utils.paths import resource_path
 
-load_dotenv()
 
-PROJECT_ROOT = Path(os.getenv("PROJECT_ROOT")).resolve()  # type: ignore
-MODEL_ROOT = Path(os.getenv("MODEL_ROOT")).resolve()  # type: ignore
-DATA_ROOT = Path(os.getenv("DATA_ROOT")).resolve()  # type: ignore
-CONFIG_ROOT = Path(os.getenv("CONFIG_ROOT")).resolve()  # type: ignore
-SRC_ROOT = Path(os.getenv("SRC_ROOT")).resolve()  # type: ignore
-
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "config_path", type=str, help="reletive path to configuration file"
+        "config_path", help="YAML path relative to CONFIG_ROOT, or an absolute path"
     )
     parser.add_argument(
-        "gen_filename", type=str, help="reletive path to generation file"
+        "gen_filename", help="Generation JSON path relative to dataset_output_dir"
     )
     parser.add_argument(
-        "comp_filename", type=str, help="reletive to reference comparison file"
+        "comp_filename", help="Comparison JSONL path relative to dataset_output_dir"
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    config = OmegaConf.load(CONFIG_ROOT / args.config_path)
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+    config = OmegaConf.load(resource_path("CONFIG_ROOT", "config") / args.config_path)
+    data_dir = resource_path("DATA_ROOT", "dataset") / config.dataset_output_dir
+    output_path = data_dir / config.output_filename
+    if output_path.exists():
+        parser.error(f"Output already exists: {output_path}")
 
-    gen_filename = args.gen_filename
-    gen_output_path = DATA_ROOT / config.dataset_output_dir / gen_filename
+    gen_output_path = data_dir / args.gen_filename
     print(f"Loading generated ouputs from {str(gen_output_path)}...")
     with open(gen_output_path, "r", encoding="utf-8") as f:
         dataset = json.load(f)
@@ -49,7 +37,7 @@ if __name__ == "__main__":
     print("Loaded successfully")
 
     print("Starting labeling...")
-    comparison_file = DATA_ROOT / config.dataset_output_dir / args.comp_filename
+    comparison_file = data_dir / args.comp_filename
 
     preference_scorer = CachedPreferenceScorer(str(comparison_file))
     preference_builder = get_preference_builder(config.builder, preference_scorer)
@@ -59,11 +47,11 @@ if __name__ == "__main__":
     result = preference_builder.build_with_comparisons(compared)
     print("Labeled successfully.")
 
-    filename = config.output_filename
-    output_path = DATA_ROOT / config.dataset_output_dir / filename
-
     print(f"Saving result to {str(output_path)}...")
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(str(output_path), "w", encoding="utf-8") as f:
+    with artifact_writer(output_path) as f:
         json.dump(result.to_dict(), f, ensure_ascii=False, indent=2)
     print("Saved successfully.")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,40 +1,35 @@
-import os
-from pathlib import Path
-from dotenv import load_dotenv
 import argparse
-
-
-import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer
-
-from datasets import Dataset
-import pandas as pd
 import json
 
+import pandas as pd
+import torch
+from datasets import Dataset
 from omegaconf import OmegaConf
+from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from src.prepare_data.output_generator import ModelGenerator
+from src.utils.artifacts import artifact_writer
+from src.utils.paths import csv_path, resource_path
 
-load_dotenv()
 
-PROJECT_ROOT = Path(os.getenv("PROJECT_ROOT")).resolve()  # type: ignore
-MODEL_ROOT = Path(os.getenv("MODEL_ROOT")).resolve()  # type: ignore
-DATA_ROOT = Path(os.getenv("DATA_ROOT")).resolve()  # type: ignore
-CONFIG_ROOT = Path(os.getenv("CONFIG_ROOT")).resolve()  # type: ignore
-SRC_ROOT = Path(os.getenv("SRC_ROOT")).resolve()  # type: ignore
-
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "config_path", type=str, help="reletive path to configuration file"
+        "config_path", help="YAML path relative to CONFIG_ROOT, or an absolute path"
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    config = OmegaConf.load(CONFIG_ROOT / args.config_path)
+    config = OmegaConf.load(resource_path("CONFIG_ROOT", "config") / args.config_path)
+    data_root = resource_path("DATA_ROOT", "dataset")
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    model_path = MODEL_ROOT / config.model_name
-    dataset_path = DATA_ROOT / config.dataset_name
+    model_path = resource_path("MODEL_ROOT", "models") / config.model_name
+    dataset_path = csv_path(data_root, config, "train")
+    gen_output_path = (
+        data_root / config.dataset_output_dir / f"{config.name}_generation.json"
+    )
+    if gen_output_path.exists():
+        parser.error(f"Output already exists: {gen_output_path}")
 
     print(f"Loading model from {model_path}...")
     tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
@@ -59,10 +54,11 @@ if __name__ == "__main__":
     dataset = generator.generate_batch(dataset)
     print("Summaries generated successfully.")
 
-    gen_filename = config.name + "_generation.json"
-    gen_output_path = DATA_ROOT / config.dataset_output_dir / gen_filename
     print(f"Saving generated summeries to {str(gen_output_path)}...")
-    gen_output_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(str(gen_output_path), "w", encoding="utf-8") as f:
+    with artifact_writer(gen_output_path) as f:
         json.dump(dataset.to_dict(), f, ensure_ascii=False, indent=2)
     print("Saved successfully")
+
+
+if __name__ == "__main__":
+    main()

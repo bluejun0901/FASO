@@ -1,11 +1,10 @@
-import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer
-from datasets import Dataset
-
+import string
 from abc import ABC, abstractmethod
 
+import torch
+from datasets import Dataset
 from omegaconf import OmegaConf
-import string
+from transformers import AutoModelForCausalLM, AutoTokenizer
 
 
 class Generator(ABC):
@@ -87,13 +86,14 @@ class ModelGenerator(Generator):
         inputs = self.tokenizer.encode(prompt, return_tensors="pt").to(
             self.model.device
         )
+        max_positions = getattr(self.model.config, "max_position_embeddings", None)
         if (
-            inputs.shape[-1] + self.config.max_new_tokens
-            > self.model.config.max_position_embeddings
+            max_positions is not None
+            and inputs.shape[-1] + self.config.max_new_tokens > max_positions
         ):
             result: dict[str, str | list] = example.copy()
             result["prompt"] = prompt_text
-            result["generated"] = ""
+            result["generated"] = []
             return result
 
         attention_mask = torch.ones(inputs.shape, device=self.model.device)
@@ -105,7 +105,11 @@ class ModelGenerator(Generator):
                 attention_mask=attention_mask,
                 pad_token_id=self.tokenizer.pad_token_id,
                 eos_token_id=self.tokenizer.eos_token_id,
-                **{str(k): v for k, v in self.config.items() if k != "prompt"},
+                **{
+                    str(key): value
+                    for key, value in self.config.items()
+                    if key not in ("prompt", "ref_key")
+                },
             )
 
         result: dict[str, str | list] = example.copy()

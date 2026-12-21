@@ -1,19 +1,16 @@
+import json
+import random
+import re
+import time
 from abc import ABC, abstractmethod
-from typing import Union, Any, Callable, TypeVar
+from typing import Any, Callable, TypeVar, Union
 
 from datasets import Dataset
-
-from rouge_score import rouge_scorer
+from omegaconf import OmegaConf
 from openai import OpenAI
 from openai.types import Batch
-import re
-import random
-import time
-
-import json
+from rouge_score import rouge_scorer
 from tqdm import tqdm
-
-from omegaconf import OmegaConf
 
 T = TypeVar("T")
 
@@ -173,10 +170,7 @@ class OpenAIPreferenceScorer(PreferenceScorer):
             reasoning={"effort": "minimal"},
             max_output_tokens=128,
         )
-        output_text = response.output[1].content[0].text  # type: ignore
-        assert output_text is not None
-
-        match = re.search(self.pattern, output_text)
+        match = re.search(self.pattern, response.output_text)
         if not match:
             return None
 
@@ -235,8 +229,8 @@ class CachedPreferenceScorer(PreferenceScorer):
                     continue
                 obj = json.loads(line)
                 key = self._normalize_id(str(obj["id"]))
-                val = int(obj["result"])
-                self._cache[key] = val
+                if obj["result"] not in (None, "None"):
+                    self._cache[key] = int(obj["result"])
 
     def require_ref(self):
         """Return whether the scorer requires reference text."""
@@ -631,11 +625,15 @@ class OpenAIBatchPreferenceScorer(BatchPreferenceScorer):
         """
         obj = json.loads(line)
         idx = int(obj.get("custom_id").split()[0])  # came from compare_batch_0
-        body = obj.get("response", {}).get("body", {})
-        output = body.get("output", [])[1].get("content", "")[0]
-        if not output:
-            return idx, None
-        output_text = output.get("text", "")
+        response = obj.get("response") or {}
+        body = response.get("body") or {}
+        output_text = "".join(
+            part.get("text", "")
+            for item in body.get("output") or []
+            if item.get("type") == "message"
+            for part in item.get("content") or []
+            if part.get("type") == "output_text"
+        )
         match = re.search(self.pattern, output_text)
         if not match:
             return idx, None

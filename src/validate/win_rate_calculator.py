@@ -1,7 +1,7 @@
 from datasets import Dataset
 
-from src.prepare_data.preference_scorers import PreferenceScorer
 from src.prepare_data.output_generator import Generator
+from src.prepare_data.preference_scorers import PreferenceScorer
 
 
 class WinRateCalculator:
@@ -90,7 +90,7 @@ class WinRateCalculator:
         """
         if self.ref_responses is None or self.target_responses is None:
             raise RuntimeError("No responses generated")
-        if len(self.ref_responses) != len(self.target_responses):
+        if not len(self.ref_responses) == len(self.target_responses) == len(prompts):
             raise RuntimeError("Response size mismatch")
 
         n = len(prompts)
@@ -105,7 +105,9 @@ class WinRateCalculator:
             ):
                 pairs.append(
                     {
-                        "prompt": prompts[i]["prompt"],
+                        "prompt": target_responses[i].get(
+                            "prompt", prompts[i].get("prompt", "")
+                        ),
                         "y1": ref_responses[i]["generated"][0],
                         "y2": target_responses[i]["generated"][0],
                         "ref": prompts[i]["reference"] if scorer.require_ref() else "",
@@ -123,4 +125,6 @@ class WinRateCalculator:
             if r == 1:
                 win += 1
 
+        if not total:
+            raise RuntimeError("No valid preferences returned for the requested model")
         return (win / total, res)

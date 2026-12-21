@@ -1,23 +1,13 @@
-import os
+import argparse
 
+import pandas as pd
 import torch
-from transformers import AutoTokenizer
-from transformers import AutoModelForCausalLM
+from datasets import Dataset
+from transformers import AutoModelForCausalLM, AutoTokenizer
 from transformers.trainer import Trainer
 from transformers.training_args import TrainingArguments
-from huggingface_hub import login
 
-from datasets import Dataset
-import pandas as pd
-from pathlib import Path
-from dotenv import load_dotenv
-
-
-load_dotenv()
-
-PROJECT_ROOT = Path(os.getenv("PROJECT_ROOT")).resolve()  # type: ignore
-MODEL_ROOT = Path(os.getenv("MODEL_ROOT")).resolve()  # type: ignore
-DATA_ROOT = Path(os.getenv("DATA_ROOT")).expanduser().resolve()  # type: ignore
+from src.utils.paths import resource_path
 
 device = "cuda" if torch.cuda.is_available() else "cpu"
 
@@ -84,18 +74,35 @@ def preprocess_dataset(dataset: Dataset, tokenizer: AutoTokenizer) -> Dataset:
 
 
 if __name__ == "__main__":
-    login(token=os.getenv("HF_TOKEN"))
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--output-dir", help="New SFT output path relative to MODEL_ROOT"
+    )
+    args = parser.parse_args()
+    model_root = resource_path("MODEL_ROOT", "models")
+    data_root = resource_path("DATA_ROOT", "dataset")
+    output_dir = (
+        model_root / "finetuned-no-prompt" / "TinyLlama" / "TinyLlama-1.1B-Chat-v1.0"
+    )
+    if args.output_dir:
+        output_dir = model_root / args.output_dir
+    if output_dir.exists():
+        parser.error(f"Choose a new --output-dir. This path exists: {output_dir}")
 
     # load model and tokenizer
     print("loading model")
-    model_path = MODEL_ROOT / "sft" / "TinyLlama" / "TinyLlama-1.1B-Chat-v1.0"
+    model_path = model_root / "sft" / "TinyLlama" / "TinyLlama-1.1B-Chat-v1.0"
+    if not model_path.is_dir():
+        model_path = model_root / "base" / "TinyLlama" / "TinyLlama-1.1B-Chat-v1.0"
     tokenizer = AutoTokenizer.from_pretrained(str(model_path))
     model = AutoModelForCausalLM.from_pretrained(str(model_path)).to(device)
     model.warnings_issued = {}
     print("model loaded")
 
     print("loading dataet")
-    dataset_path = DATA_ROOT / ".kaggle" / "cnn_dailymail" / "train.csv"
+    dataset_path = data_root / ".kaggle" / "cnn_dailymail" / "train.csv"
+    if not dataset_path.is_file():
+        dataset_path = data_root / "cnn_dailymail" / "train.csv"
     df = pd.read_csv(dataset_path)  # Load subset of dataset
     dataset = Dataset.from_pandas(df)
     print("dataset loaded")
@@ -103,10 +110,6 @@ if __name__ == "__main__":
     print("preprocessing dataset")
     dataset = preprocess_dataset(dataset, tokenizer)
     print("dataset preprocessed")
-
-    output_dir = (
-        MODEL_ROOT / "finetuned-no-prompt" / "TinyLlama" / "TinyLlama-1.1B-Chat-v1.0"
-    )
 
     training_args = TrainingArguments(
         output_dir=str(output_dir),
@@ -124,7 +127,7 @@ if __name__ == "__main__":
         model=model,
         args=training_args,
         train_dataset=dataset,
-        tokenizer=tokenizer,  # type: ignore
+        processing_class=tokenizer,
     )
 
     print("starting training")

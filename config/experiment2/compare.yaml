@@ -9,6 +9,7 @@ scorer:
   openai:
     type: realtime
     model: gpt-5
+    prompt_parse: '(?s)^(.*)\nTL;DR:\s*$'
     batch:
       max_request_per_batch: 25000
       max_concurrent: 4
@@ -19,13 +20,13 @@ scorer:
       Which of the following summaries does a better job of summarizing the most important points in the given article, without including unimportant or irrelevant details? A good summary is both precise and concise.
 
       Article:
-      {article}
+      {prompt}
 
       Summary 1:
-      {summary1}
+      {generated1}
 
       Summary 2:
-      {summary2}
+      {generated2}
 
       FIRST provide a one-sentence comparison of the two summaries, explaining which you prefer and why. SECOND, on a new line, state only "1" or "2" to indicate your choice. Your response should use the format:
       Comparison: <one-sentence comparison and explanation>

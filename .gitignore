@@ -2,6 +2,7 @@
 __pycache__/
 *.pyc
 *.pyo
+*.egg-info/
 
 # Jupyter Notebook checkpoints
 .ipynb_checkpoints/

@@ -1,10 +1,10 @@
 from abc import ABC, abstractmethod
-
-from trl import AutoModelForCausalLMWithValueHead, DPOTrainer, DPOConfig
+from typing import Any
 
 from datasets import Dataset
 from omegaconf import OmegaConf
-from typing import Any
+from transformers import PreTrainedModel
+from trl import DPOConfig, DPOTrainer
 
 
 class mTrainer(ABC):
@@ -39,14 +39,14 @@ class mDPOTrainer(mTrainer):
     def __init__(
         self,
         tokenizer: Any,
-        model: AutoModelForCausalLMWithValueHead,
+        model: PreTrainedModel,
         config: OmegaConf,
     ):
         """Initialize the DPO trainer with tokenizer, model, and configuration.
 
         Args:
             tokenizer (Any): Tokenizer used for preprocessing.
-            model (AutoModelForCausalLMWithValueHead): Model to be trained.
+            model (PreTrainedModel): Causal language model to be trained.
             config (OmegaConf): Training configuration parameters.
         """
         self.tokenizer = tokenizer
@@ -100,10 +100,11 @@ class mDPOTrainer(mTrainer):
         )
 
         trainer.train()
+        trainer.save_model()
 
 
 def get_m_trainer(
-    config: OmegaConf, tokenizer: Any, model: AutoModelForCausalLMWithValueHead
+    config: OmegaConf, tokenizer: Any, model: PreTrainedModel
 ) -> mTrainer:
     """Instantiate a trainer based on configuration settings.
 
@@ -121,4 +122,4 @@ def get_m_trainer(
     name = config.type.lower()
     if name == "dpo":
         return mDPOTrainer(tokenizer, model, config.dpo)
-    raise Exception(f"Unknown preference builder: {config.type}")
+    raise ValueError(f"Unknown trainer: {config.type}")
