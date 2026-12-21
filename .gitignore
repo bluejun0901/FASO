@@ -8,6 +8,7 @@ __pycache__/
 
 # Virtual environments
 .conda/
+.venv/
 
 # Model files and checkpoints
 *.pt
@@ -20,6 +21,8 @@ __pycache__/
 *.pkl
 *.sav
 models/
+runs/
+.hydra/
 
 # Dataset and large files
 *.csv
